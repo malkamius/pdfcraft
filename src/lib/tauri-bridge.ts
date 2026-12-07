@@ -1,4 +1,7 @@
 import { getMimeTypeForFilename } from './utils/file-tool-router';
+import type { PrintDuplexMode, PrintOrientation } from './pdf/print-preferences';
+
+export type { PrintDuplexMode, PrintOrientation };
 /**
  * Tauri Bridge
  * Provides a unified interface for file operations in both Tauri and Browser environments.
@@ -283,6 +286,13 @@ export interface SystemPrinter {
   port_name?: string | null;
 }
 
+export interface PrintPdfOptions {
+  printerName?: string;
+  duplex?: PrintDuplexMode;
+  orientation?: PrintOrientation;
+  copies?: number;
+}
+
 /**
  * Fetch installed system printers.
  * In a desktop Tauri environment: queries real OS printers (local, network, USB).
@@ -307,8 +317,13 @@ export async function getSystemPrinters(): Promise<SystemPrinter[]> {
  */
 export async function printPdfFile(
   fileData: Blob | Uint8Array,
-  printerName?: string
+  printerOrOptions?: string | PrintPdfOptions
 ): Promise<{ success: boolean; error?: string }> {
+  const opts: PrintPdfOptions =
+    typeof printerOrOptions === 'string'
+      ? { printerName: printerOrOptions }
+      : printerOrOptions || {};
+
   if (isTauri()) {
     try {
       const invoke = await getTauriInvoke();
@@ -321,7 +336,12 @@ export async function printPdfFile(
       }
       await invoke('print_pdf_file', {
         data: Array.from(bytes),
-        printerName: printerName || null,
+        printerName: opts.printerName || null,
+        options: {
+          duplex: opts.duplex ?? 'default',
+          orientation: opts.orientation ?? 'auto',
+          copies: opts.copies ?? 1,
+        },
       });
       return { success: true };
     } catch (err: unknown) {

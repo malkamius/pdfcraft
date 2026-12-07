@@ -13,6 +13,7 @@ import type {
 import { PDFErrorCode } from '@/types/pdf';
 import { BasePDFProcessor } from '../processor';
 import { PDFDocument, PageSizes, degrees } from 'pdf-lib';
+import { applyPdfDuplexPreference } from '../print-preferences';
 
 /**
  * Grid mode options
@@ -264,6 +265,13 @@ export class BookletPDFProcessor extends BasePDFProcessor {
             }
 
             this.updateProgress(92, 'Saving booklet PDF...');
+
+            if (isBookletMode) {
+                applyPdfDuplexPreference(
+                    outputDoc,
+                    sheetWidth >= sheetHeight ? 'DuplexFlipShortEdge' : 'DuplexFlipLongEdge'
+                );
+            }
 
             // Save output document
             const outputBytes = await outputDoc.save();

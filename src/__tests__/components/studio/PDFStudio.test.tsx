@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import React from 'react';
+import { PDFDocument } from 'pdf-lib';
+import { applyPdfDuplexPreference } from '@/lib/pdf/print-preferences';
 import { PDFStudio } from '@/components/studio/PDFStudio';
 import * as tauriBridge from '@/lib/tauri-bridge';
 import * as studioProcessors from '@/components/studio/studio-processors';
@@ -46,7 +48,7 @@ vi.mock('@/lib/tauri-bridge', () => ({
   isTauri: vi.fn(() => false),
   saveBlobFile: vi.fn().mockResolvedValue(true),
   getSystemPrinters: vi.fn().mockResolvedValue([]),
-  printPdfFile: vi.fn().mockResolvedValue(true),
+  printPdfFile: vi.fn().mockResolvedValue({ success: true }),
   closeAppWindow: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -761,6 +763,72 @@ describe('PDFStudio Component', () => {
     expect(cancelTriggered).toBe(true);
     await waitFor(() => {
       expect(screen.queryByTestId('studio-processing-overlay')).not.toBeInTheDocument();
+    });
+  });
+
+  it('opens StudioPrintModal in Tauri mode, selects is_default printer, detects /DuplexFlipShortEdge, and prints with booklet preset', async () => {
+    vi.mocked(tauriBridge.isTauri).mockReturnValue(true);
+    vi.mocked(tauriBridge.getSystemPrinters).mockResolvedValue([
+      { name: 'Virtual Fax', is_default: false, port_name: 'SHRFAX:' },
+      { name: 'Brother Duplex Printer', is_default: true, port_name: 'USB001' },
+    ]);
+    vi.mocked(tauriBridge.printPdfFile).mockResolvedValue({ success: true });
+
+    const doc = await PDFDocument.create();
+    doc.addPage([792, 612]);
+    applyPdfDuplexPreference(doc, 'DuplexFlipShortEdge');
+    const bytes = await doc.save();
+    const arrayBuffer = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength
+    ) as ArrayBuffer;
+    const bookletFile = new File([arrayBuffer], 'story_booklet.pdf', {
+      type: 'application/pdf',
+    });
+    Object.defineProperty(bookletFile, 'arrayBuffer', {
+      value: async () => arrayBuffer,
+    });
+
+    render(<PDFStudio locale="en" initialFile={bookletFile} />);
+
+    fireEvent.click(screen.getByTitle('Print Document (Ctrl+P)'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('studio-print-modal')).toBeInTheDocument();
+      expect(screen.getByTestId('studio-print-detected-duplex')).toBeInTheDocument();
+    });
+
+    const printerSelect = screen.getByTestId('studio-print-printer-select') as HTMLSelectElement;
+    const duplexSelect = screen.getByTestId('studio-print-duplex-select') as HTMLSelectElement;
+    const landscapeBtn = screen.getByTestId('studio-print-orientation-landscape');
+
+    expect(printerSelect.value).toBe('Brother Duplex Printer');
+    expect(duplexSelect.value).toBe('shortEdge');
+    expect(landscapeBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Switch to standard preset then back to Booklet preset to verify quick preset button
+    fireEvent.click(screen.getByTestId('studio-print-preset-standard'));
+    expect(duplexSelect.value).toBe('simplex');
+    fireEvent.click(screen.getByTestId('studio-print-preset-booklet'));
+    expect(duplexSelect.value).toBe('shortEdge');
+    expect(landscapeBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('studio-print-submit-btn'));
+
+    await waitFor(() => {
+      expect(tauriBridge.printPdfFile).toHaveBeenCalledWith(
+        expect.any(Blob),
+        {
+          printerName: 'Brother Duplex Printer',
+          duplex: 'shortEdge',
+          orientation: 'landscape',
+          copies: 1,
+        }
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('studio-print-modal')).not.toBeInTheDocument();
     });
   });
 });

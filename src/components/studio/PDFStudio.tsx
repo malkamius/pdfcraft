@@ -50,7 +50,8 @@ import {
   setStudioDefaultStartup,
   subscribeDefaultToolSettings,
 } from '@/lib/storage/default-tool';
-import { saveBlobFile, isTauri, getSystemPrinters, printPdfFile, closeAppWindow } from '@/lib/tauri-bridge';
+import { saveBlobFile, isTauri, closeAppWindow } from '@/lib/tauri-bridge';
+import { StudioPrintModal } from './StudioPrintModal';
 import { withBasePath } from '@/lib/utils/path';
 import { getToolContent, type Locale } from '@/config/tool-content';
 import type { Tool } from '@/types/tool';
@@ -187,6 +188,7 @@ export const PDFStudio: React.FC<PDFStudioProps> = ({
   const [isDefaultPdfTool, setIsDefaultPdfTool] = useState<boolean>(() => isStudioDefaultPdfTool());
   const [isDefaultStartup, setIsDefaultStartup] = useState<boolean>(() => isStudioDefaultStartup());
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
 
   // Recent files & Auto-backup states
   const [recentFilesList, setRecentFilesList] = useState<RecentFile[]>([]);
@@ -1278,12 +1280,8 @@ export const PDFStudio: React.FC<PDFStudioProps> = ({
 
     try {
       if (isTauri()) {
-        const printers = await getSystemPrinters();
-        if (printers.length > 0) {
-          await printPdfFile(currentBlob, printers[0].name);
-          notify('success', isZh ? '已发送打印任务' : 'Print job sent');
-          return;
-        }
+        setIsPrintModalOpen(true);
+        return;
       }
 
       // Web fallback: trigger iframe print
@@ -2504,6 +2502,16 @@ export const PDFStudio: React.FC<PDFStudioProps> = ({
         tools={toolModalTools}
         locale={validLocale}
         onSelectTool={handleSelectToolForDroppedFiles}
+      />
+
+      {/* Native Print Options Modal */}
+      <StudioPrintModal
+        isOpen={isPrintModalOpen}
+        onClose={() => setIsPrintModalOpen(false)}
+        blob={currentBlob}
+        fileName={file?.name || activeDoc?.name || 'document.pdf'}
+        locale={validLocale}
+        onNotify={notify}
       />
 
       {/* Toast Notification */}

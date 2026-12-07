@@ -135,6 +135,47 @@ describe('tauri-bridge', () => {
       expect(result).toEqual({ success: true });
       expect(printSpy).toHaveBeenCalled();
     });
+
+    it('invokes print_pdf_file with default options when given a legacy printer name string in Tauri mode', async () => {
+      (window as any).__TAURI__ = {};
+      mockInvoke.mockResolvedValueOnce(undefined);
+      const data = new Uint8Array([37, 80, 68, 70]);
+
+      const result = await printPdfFile(data, 'HP LaserJet');
+      expect(result).toEqual({ success: true });
+      expect(mockInvoke).toHaveBeenCalledWith('print_pdf_file', {
+        data: [37, 80, 68, 70],
+        printerName: 'HP LaserJet',
+        options: {
+          duplex: 'default',
+          orientation: 'auto',
+          copies: 1,
+        },
+      });
+    });
+
+    it('invokes print_pdf_file with duplex, orientation, and copies options in Tauri mode', async () => {
+      (window as any).__TAURI__ = {};
+      mockInvoke.mockResolvedValueOnce(undefined);
+      const data = new Uint8Array([37, 80, 68, 70]);
+
+      const result = await printPdfFile(data, {
+        printerName: 'Brother HL',
+        duplex: 'shortEdge',
+        orientation: 'landscape',
+        copies: 2,
+      });
+      expect(result).toEqual({ success: true });
+      expect(mockInvoke).toHaveBeenCalledWith('print_pdf_file', {
+        data: [37, 80, 68, 70],
+        printerName: 'Brother HL',
+        options: {
+          duplex: 'shortEdge',
+          orientation: 'landscape',
+          copies: 2,
+        },
+      });
+    });
   });
 
   describe('CLI and Open With helpers', () => {

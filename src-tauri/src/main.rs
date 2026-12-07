@@ -8,6 +8,9 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
+#[cfg(target_os = "windows")]
+mod windows_print;
+
 pub struct CliFilesState(pub Mutex<Vec<String>>);
 
 fn extract_valid_file_paths(args: &[String], cwd: Option<&Path>) -> Vec<String> {
@@ -50,6 +53,16 @@ pub struct SystemPrinter {
     pub name: String,
     pub is_default: bool,
     pub port_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+pub struct PrintOptions {
+    #[serde(default)]
+    pub duplex: Option<String>,
+    #[serde(default)]
+    pub orientation: Option<String>,
+    #[serde(default)]
+    pub copies: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -231,30 +244,18 @@ fn get_system_printers() -> Result<Vec<SystemPrinter>, String> {
         Ok(vec![])
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let output = std::process::Command::new("lpstat")
-            .args(["-p"])
+        let default_printer = std::process::Command::new("lpstat")
+            .args(["-d"])
             .output()
-            .map_err(|e| e.to_string())?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut printers = Vec::new();
-        for line in stdout.lines() {
-            if let Some(rest) = line.strip_prefix("printer ") {
-                if let Some(name) = rest.split_whitespace().next() {
-                    printers.push(SystemPrinter {
-                        name: name.to_string(),
-                        is_default: false,
-                        port_name: None,
-                    });
-                }
-            }
-        }
-        Ok(printers)
-    }
+            .ok()
+            .and_then(|out| {
+                let s = String::from_utf8_lossy(&out.stdout);
+                s.split(':').nth(1).map(|n| n.trim().to_string())
+            })
+            .filter(|s| !s.is_empty());
 
-    #[cfg(target_os = "linux")]
-    {
         let output = std::process::Command::new("lpstat")
             .args(["-p"])
             .output()
@@ -264,9 +265,13 @@ fn get_system_printers() -> Result<Vec<SystemPrinter>, String> {
         for line in stdout.lines() {
             if let Some(rest) = line.strip_prefix("printer ") {
                 if let Some(name) = rest.split_whitespace().next() {
+                    let is_default = default_printer
+                        .as_deref()
+                        .map(|def| def == name)
+                        .unwrap_or(false);
                     printers.push(SystemPrinter {
                         name: name.to_string(),
-                        is_default: false,
+                        is_default,
                         port_name: None,
                     });
                 }
@@ -282,67 +287,86 @@ fn get_system_printers() -> Result<Vec<SystemPrinter>, String> {
 }
 
 #[tauri::command]
-fn print_pdf_file(data: Vec<u8>, printer_name: Option<String>) -> Result<(), String> {
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let temp_file_path = env::temp_dir().join(format!("pdfcraft_print_{}.pdf", timestamp));
-    fs::write(&temp_file_path, &data).map_err(|e| e.to_string())?;
+async fn print_pdf_file(
+    data: Vec<u8>,
+    printer_name: Option<String>,
+    options: Option<PrintOptions>,
+) -> Result<(), String> {
+    let opts = options.unwrap_or_default();
 
-    let file_path_str = temp_file_path.to_string_lossy().to_string();
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        let script = if let Some(printer) = printer_name {
-            format!(
-                "Start-Process -FilePath '{}' -Verb PrintTo -ArgumentList '\"{}\"'",
-                file_path_str.replace("'", "''"),
-                printer.replace("'", "''")
-            )
-        } else {
-            format!(
-                "Start-Process -FilePath '{}' -Verb Print",
-                file_path_str.replace("'", "''")
-            )
-        };
-
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-
-        if !output.status.success() {
-            let err_str = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Print execution failed: {}", err_str));
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            let win_opts = windows_print::WindowsPrintOptions {
+                duplex: opts.duplex,
+                orientation: opts.orientation,
+                copies: opts.copies,
+            };
+            windows_print::print_pdf_windows(&data, printer_name.as_deref(), &win_opts)
         }
 
-        Ok(())
-    }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let temp_file_path =
+                env::temp_dir().join(format!("pdfcraft_print_{}.pdf", timestamp));
+            fs::write(&temp_file_path, &data).map_err(|e| e.to_string())?;
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        let mut cmd = std::process::Command::new("lpr");
-        if let Some(printer) = printer_name {
-            cmd.arg("-P").arg(printer);
-        }
-        cmd.arg(&file_path_str);
-        let output = cmd.output().map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            let err_str = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Print execution failed: {}", err_str));
-        }
-        Ok(())
-    }
+            let mut cmd = std::process::Command::new("lpr");
+            if let Some(printer) = printer_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                cmd.arg("-P").arg(printer);
+            }
+            if let Some(copies) = opts.copies {
+                if copies > 1 {
+                    cmd.arg("-#").arg(copies.min(999).to_string());
+                }
+            }
+            match opts.duplex.as_deref() {
+                Some("shortEdge") => {
+                    cmd.args(["-o", "sides=two-sided-short-edge"]);
+                }
+                Some("longEdge") => {
+                    cmd.args(["-o", "sides=two-sided-long-edge"]);
+                }
+                Some("simplex") => {
+                    cmd.args(["-o", "sides=one-sided"]);
+                }
+                _ => {}
+            }
+            match opts.orientation.as_deref() {
+                Some("landscape") => {
+                    cmd.args(["-o", "landscape"]);
+                }
+                Some("portrait") => {
+                    cmd.args(["-o", "portrait"]);
+                }
+                _ => {}
+            }
+            cmd.arg(&temp_file_path);
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        Err("Unsupported operating system for printing".to_string())
-    }
+            let output = cmd.output();
+            let _ = fs::remove_file(&temp_file_path);
+
+            let output = output.map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                let err_str = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("Print execution failed: {}", err_str));
+            }
+            Ok(())
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (data, printer_name, opts);
+            Err("Unsupported operating system for printing".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("Print task join error: {e}"))?
 }
 
 /// Port used by the loopback asset server in production builds.
